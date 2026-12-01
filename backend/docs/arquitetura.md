@@ -8,8 +8,8 @@ A configuração observada neste repositório utiliza quatro serviços no Docker
 
 - `backend`: API Spring Boot.
 - `database`: banco de dados PostgreSQL.
-- `servidor-email`: serviço local de e-mail, construído a partir da pasta `servidor-email`.
-- `validador-cep`: serviço auxiliar de validação/consulta de endereço, construído a partir da pasta `servidor-endereco`.
+- `servidor-email`: servidor de e-mail (protocolo de Comunicados sobre socket), construído a partir da pasta `servidor-email`. Entrega as mensagens a um provedor SMTP.
+- `validador-cep`: servidor de validação/consulta de CEP (protocolo de Comunicados sobre socket, consulta o ViaCEP), construído a partir da pasta `servidor-endereco`.
 
 O frontend é mantido em repositório separado. O Compose deste repositório conecta o backend à rede externa `finduhouse-net`, utilizada também pela aplicação frontend.
 
@@ -20,8 +20,9 @@ flowchart LR
     U[Usuário] --> FE[Frontend web]
     FE -->|HTTP / API REST| BE[Backend - Spring Boot]
     BE -->|JPA / JDBC| DB[(PostgreSQL)]
-    BE -->|SMTP| MAIL[Servidor de e-mail]
-    BE -->|TCP interno - porta 5000| CEP[Validador de CEP]
+    BE -->|Comunicados TCP - porta 5001| MAIL[Servidor de e-mail]
+    MAIL -->|SMTP| SMTP[Provedor SMTP]
+    BE -->|Comunicados TCP - porta 5000| CEP[Validador de CEP]
     BE -->|API externa| CLOUD[Cloudinary - imagens]
     FE -.->|Rede Docker externa finduhouse-net| BE
 ```
@@ -34,7 +35,7 @@ O diagrama representa as integrações identificadas nos arquivos de configuraç
 |---|---|---:|---:|---|
 | `backend` | Build de `./backend/Dockerfile` | 8080 | 8081 por padrão (`API_PORT`) | Disponibiliza a API REST |
 | `database` | `postgres:16-alpine` | 5432 | 5432 por padrão (`DB_PORT`) | Armazena os dados da aplicação |
-| `servidor-email` | Build de `./servidor-email/Dockerfile` | 25 | 2525 por padrão (`MAIL_PORT`) | Recebe os e-mails enviados pela aplicação no ambiente local |
+| `servidor-email` | Build de `./servidor-email/Dockerfile` | 5001 | 5001 por padrão (`MAIL_PORT`) | Recebe os pedidos de e-mail do backend e os entrega ao provedor SMTP |
 | `validador-cep` | Build de `./servidor-endereco` | 5000 | Não publicada | Serviço auxiliar de validação/consulta de CEP |
 
 As portas publicadas podem ser alteradas pelas variáveis indicadas entre parênteses. A porta interna é a utilizada na comunicação entre contêineres na rede Docker.
@@ -57,9 +58,9 @@ O volume nomeado `postgres-data` mantém os dados do PostgreSQL entre reiniciali
 
 ### 4.3 Backend e servidor de e-mail
 
-O backend utiliza a configuração SMTP apontada para `finduhouse-servidor-email`, porta interna `25`, sem autenticação e sem STARTTLS no ambiente local configurado em ``.
+O backend não fala SMTP diretamente. Ele envia um `PedidoDeEmail` ao `servidor-email` por socket (variáveis `EMAIL_SERVIDOR_HOST` e `EMAIL_SERVIDOR_PORTA`, configuradas no Compose como `servidor-email` e `5001`) e recebe um `Resultado` ou um `ComunicadoDeIndisponibilidade`.
 
-O serviço de e-mail também publica a porta `25` no host, usando `MAIL_PORT` (2525 por padrão). O Compose faz o backend depender do início desse serviço.
+O `servidor-email` entrega a mensagem ao provedor SMTP configurado pelas variáveis `SMTP_HOST`, `SMTP_PORTA`, `SMTP_USUARIO`, `SMTP_SENHA`, `SMTP_SEGURANCA` e `SMTP_REMETENTE` (no Compose, derivadas de `MAIL_USERNAME`, `MAIL_PASSWORD` e `MAIL_FROM`). A porta `5001` também é publicada no host, usando `MAIL_PORT`. O Compose faz o backend depender do início desse serviço.
 
 ### 4.4 Backend e validador de CEP
 
@@ -110,7 +111,7 @@ O Compose e o `application.properties` utilizam variáveis de ambiente para para
 | `SPRING_DATASOURCE_URL` | URL JDBC de conexão |
 | `SPRING_DATASOURCE_USERNAME` | Usuário da conexão JDBC |
 | `SPRING_DATASOURCE_PASSWORD` | Senha da conexão JDBC |
-| `MAIL_USERNAME` / `MAIL_PASSWORD` | Credenciais SMTP previstas no Compose |
+| `MAIL_USERNAME` / `MAIL_PASSWORD` | Credenciais do provedor SMTP, repassadas ao `servidor-email` |
 | `CORS_ALLOWED_ORIGINS` | Origens permitidas para chamadas do frontend |
 | `CLOUDINARY_CLOUD_NAME` | Identificação da conta Cloudinary |
 | `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | Credenciais da integração Cloudinary |

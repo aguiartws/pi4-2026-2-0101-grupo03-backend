@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -20,6 +21,7 @@ import java.util.regex.Pattern;
 import br.com.finduhouse.entity.Usuario;
 import br.com.finduhouse.exception.BusinessException;
 import br.com.finduhouse.exception.ErrorCode;
+import br.com.finduhouse.exception.FalhaEnvioEmailException;
 import br.com.finduhouse.repository.UsuarioRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,8 +29,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
 
 @ExtendWith(MockitoExtension.class)
 class RecuperacaoSenhaServiceImplTest {
@@ -42,7 +42,7 @@ class RecuperacaoSenhaServiceImplTest {
     private PasswordService passwordService;
 
     @Mock
-    private JavaMailSender mailSender;
+    private EmailService emailService;
 
     private MutableClock clock;
     private RecuperacaoSenhaServiceImpl service;
@@ -52,7 +52,7 @@ class RecuperacaoSenhaServiceImplTest {
     void setUp() {
         clock = new MutableClock(Instant.parse("2026-11-15T12:00:00Z"));
         service = new RecuperacaoSenhaServiceImpl(
-                usuarioRepository, passwordService, mailSender, "nao-responda@finduhouse.com", clock);
+                usuarioRepository, passwordService, emailService, "nao-responda@finduhouse.com", clock);
         usuario = new Usuario("Ana", EMAIL, "19999999999", "hash-antigo", Usuario.Perfil.ESTUDANTE);
     }
 
@@ -62,9 +62,20 @@ class RecuperacaoSenhaServiceImplTest {
 
         service.solicitarCodigo("  ANA@puccampinas.edu.br ");
 
-        SimpleMailMessage email = capturarEmail();
-        assertEquals(EMAIL, email.getTo()[0]);
-        assertNotNull(extrairCodigo(email));
+        String[] envio = capturarEnvio();
+        assertEquals(EMAIL, envio[0]);
+        assertNotNull(extrairCodigo(envio[1]));
+    }
+
+    @Test
+    void solicitarCodigoComFalhaNoEnvioLancaErroEDescartaOCodigo() {
+        when(usuarioRepository.findByEmail(EMAIL)).thenReturn(Optional.of(usuario));
+        doThrow(new FalhaEnvioEmailException("Servidor de e-mail indisponível."))
+                .when(emailService).enviar(any(), any(), any(), any());
+
+        BusinessException erro = assertThrows(
+                BusinessException.class, () -> service.solicitarCodigo(EMAIL));
+        assertEquals(ErrorCode.FALHA_ENVIO_EMAIL, erro.getCodigo());
     }
 
     @Test
@@ -73,7 +84,7 @@ class RecuperacaoSenhaServiceImplTest {
 
         service.solicitarCodigo(EMAIL);
 
-        verify(mailSender, never()).send(any(SimpleMailMessage.class));
+        verify(emailService, never()).enviar(any(), any(), any(), any());
     }
 
     @Test
@@ -82,7 +93,7 @@ class RecuperacaoSenhaServiceImplTest {
         when(passwordService.hash("novaSenha123")).thenReturn("hash-novo");
 
         service.solicitarCodigo(EMAIL);
-        String token = service.verificarCodigo(EMAIL, extrairCodigo(capturarEmail()));
+        String token = service.verificarCodigo(EMAIL, extrairCodigo(capturarCorpo()));
         service.redefinirSenha(token, "novaSenha123");
 
         assertEquals("hash-novo", usuario.getSenhaHash());
@@ -95,7 +106,7 @@ class RecuperacaoSenhaServiceImplTest {
         when(passwordService.hash("novaSenha123")).thenReturn("hash-novo");
 
         service.solicitarCodigo(EMAIL);
-        String token = service.verificarCodigo(EMAIL, extrairCodigo(capturarEmail()));
+        String token = service.verificarCodigo(EMAIL, extrairCodigo(capturarCorpo()));
         service.redefinirSenha(token, "novaSenha123");
 
         BusinessException erro = assertThrows(
@@ -108,7 +119,7 @@ class RecuperacaoSenhaServiceImplTest {
         when(usuarioRepository.findByEmail(EMAIL)).thenReturn(Optional.of(usuario));
 
         service.solicitarCodigo(EMAIL);
-        String codigo = extrairCodigo(capturarEmail());
+        String codigo = extrairCodigo(capturarCorpo());
         clock.avancar(Duration.ofMinutes(11));
 
         BusinessException erro = assertThrows(
@@ -121,7 +132,7 @@ class RecuperacaoSenhaServiceImplTest {
         when(usuarioRepository.findByEmail(EMAIL)).thenReturn(Optional.of(usuario));
 
         service.solicitarCodigo(EMAIL);
-        String codigoCerto = extrairCodigo(capturarEmail());
+        String codigoCerto = extrairCodigo(capturarCorpo());
         String codigoErrado = codigoCerto.equals("0000") ? "1111" : "0000";
 
         for (int i = 0; i < RecuperacaoSenhaServiceImpl.MAX_TENTATIVAS; i++) {
@@ -141,14 +152,20 @@ class RecuperacaoSenhaServiceImplTest {
         verify(usuarioRepository, never()).save(any());
     }
 
-    private SimpleMailMessage capturarEmail() {
-        ArgumentCaptor<SimpleMailMessage> captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
-        verify(mailSender).send(captor.capture());
-        return captor.getValue();
+    // devolve {destinatário, corpo} do único e-mail enviado ao EmailService
+    private String[] capturarEnvio() {
+        ArgumentCaptor<String> para = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> corpo = ArgumentCaptor.forClass(String.class);
+        verify(emailService).enviar(any(), para.capture(), any(), corpo.capture());
+        return new String[] {para.getValue(), corpo.getValue()};
     }
 
-    private static String extrairCodigo(SimpleMailMessage email) {
-        Matcher matcher = Pattern.compile("\\b\\d{4}\\b").matcher(email.getText());
+    private String capturarCorpo() {
+        return capturarEnvio()[1];
+    }
+
+    private static String extrairCodigo(String corpo) {
+        Matcher matcher = Pattern.compile("\\b\\d{4}\\b").matcher(corpo);
         if (!matcher.find()) {
             throw new AssertionError("O e-mail não contém um código de 4 dígitos");
         }

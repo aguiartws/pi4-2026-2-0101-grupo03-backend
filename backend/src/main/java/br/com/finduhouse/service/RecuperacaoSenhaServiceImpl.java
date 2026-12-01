@@ -13,14 +13,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import br.com.finduhouse.entity.Usuario;
 import br.com.finduhouse.exception.BusinessException;
 import br.com.finduhouse.exception.ErrorCode;
+import br.com.finduhouse.exception.FalhaEnvioEmailException;
 import br.com.finduhouse.repository.UsuarioRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.MailException;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 
 /**
@@ -46,7 +44,7 @@ public class RecuperacaoSenhaServiceImpl implements RecuperacaoSenhaService {
 
     private final UsuarioRepository usuarioRepository;
     private final PasswordService passwordService;
-    private final JavaMailSender mailSender;
+    private final EmailService emailService;
     private final String remetente;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
@@ -58,20 +56,20 @@ public class RecuperacaoSenhaServiceImpl implements RecuperacaoSenhaService {
     public RecuperacaoSenhaServiceImpl(
             UsuarioRepository usuarioRepository,
             PasswordService passwordService,
-            JavaMailSender mailSender,
+            EmailService emailService,
             @Value("${finduhouse.mail.from:nao-responda@finduhouse.com}") String remetente) {
-        this(usuarioRepository, passwordService, mailSender, remetente, Clock.systemUTC());
+        this(usuarioRepository, passwordService, emailService, remetente, Clock.systemUTC());
     }
 
     RecuperacaoSenhaServiceImpl(
             UsuarioRepository usuarioRepository,
             PasswordService passwordService,
-            JavaMailSender mailSender,
+            EmailService emailService,
             String remetente,
             Clock clock) {
         this.usuarioRepository = usuarioRepository;
         this.passwordService = passwordService;
-        this.mailSender = mailSender;
+        this.emailService = emailService;
         this.remetente = remetente;
         this.clock = clock;
     }
@@ -92,7 +90,7 @@ public class RecuperacaoSenhaServiceImpl implements RecuperacaoSenhaService {
 
         try {
             enviarCodigo(chave, codigo);
-        } catch (MailException e) {
+        } catch (FalhaEnvioEmailException e) {
             codigos.remove(chave);
             LOGGER.error("Falha ao enviar o e-mail de recuperação de senha", e);
             throw new BusinessException(
@@ -147,15 +145,13 @@ public class RecuperacaoSenhaServiceImpl implements RecuperacaoSenhaService {
     }
 
     private void enviarCodigo(String emailDestino, String codigo) {
-        SimpleMailMessage mensagem = new SimpleMailMessage();
-        mensagem.setFrom(remetente);
-        mensagem.setTo(emailDestino);
-        mensagem.setSubject("Código de Verificação - FindUHouse");
-        mensagem.setText(
+        emailService.enviar(
+                remetente,
+                emailDestino,
+                "Código de Verificação - FindUHouse",
                 "Olá! Seu código para recuperar a senha é: " + codigo + "\n\n"
                         + "Ele expira em " + VALIDADE_CODIGO.toMinutes() + " minutos.\n"
                         + "Se você não pediu a recuperação, ignore este e-mail.");
-        mailSender.send(mensagem);
     }
 
     private void removerExpirados() {
