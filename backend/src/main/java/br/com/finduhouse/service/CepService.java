@@ -1,27 +1,29 @@
 package br.com.finduhouse.service;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.PrintWriter;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-
+import br.com.finduhouse.cep.Comunicado;
+import br.com.finduhouse.cep.ComunicadoDeDesligamento;
+import br.com.finduhouse.cep.ComunicadoDeIndisponibilidade;
+import br.com.finduhouse.cep.Parceiro;
+import br.com.finduhouse.cep.PedidoDeCep;
+import br.com.finduhouse.cep.PedidoParaSair;
+import br.com.finduhouse.cep.Resultado;
 import br.com.finduhouse.dto.CepDtos;
 
+/**
+ * Cliente do servidor de CEP (pasta servidor-endereco).
+ * Fala o protocolo de Comunicados: envia um PedidoDeCep e recebe um Resultado
+ * (CEP válido ou inválido) ou um ComunicadoDeIndisponibilidade.
+ */
 @Service
 public class CepService {
 
@@ -33,85 +35,72 @@ public class CepService {
     @Value("${cep.validador.porta:5000}")
     private int porta;
 
-    private final ObjectMapper mapper = new ObjectMapper();
-    private final HttpClient http = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .build();
-
     public CepDtos.Response consultar(String cep) {
-        // 1) Validação feita pelo ServidorValidador (socket TCP)
-        String respostaSocket = validarNoServidorSocket(cep);
+        Comunicado resposta = consultarNoServidorDeCep(cep);
 
-        if (!respostaSocket.contains("VÁLIDO") || respostaSocket.contains("INVÁLIDO")) {
-            // Ex.: ">> INVÁLIDO - CEP 00000-000 não existe"
-            String msg = respostaSocket.contains(" - ")
-                    ? respostaSocket.substring(respostaSocket.indexOf(" - ") + 3)
-                    : "CEP inválido";
-            return CepDtos.Response.invalido(msg);
-        }
-
-        // 2) CEP com formato válido: busca o endereço na ViaCEP
-        String digitos = cep.replace("-", "");
-        try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create("https://viacep.com.br/ws/" + digitos + "/json/"))
-                    .timeout(Duration.ofSeconds(5))
-                    .GET()
-                    .build();
-            HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-
-            if (resp.statusCode() != 200) {
-                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Serviço de endereços indisponível.");
-            }
-
-            JsonNode json = mapper.readTree(resp.body());
-            if (json.has("erro")) {
-                return CepDtos.Response.invalido("CEP não encontrado");
+        if (resposta instanceof Resultado resultado) {
+            if (!resultado.isValido()) {
+                return CepDtos.Response.invalido(resultado.getMensagem());
             }
 
             return new CepDtos.Response(
                     true,
-                    "CEP válido",
-                    json.path("cep").asText(""),
-                    json.path("logradouro").asText(""),
-                    json.path("bairro").asText(""),
-                    json.path("localidade").asText(""),
-                    json.path("uf").asText(""));
-
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Consulta interrompida.");
-        } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Serviço de endereços indisponível.");
+                    resultado.getMensagem(),
+                    resultado.getCep(),
+                    resultado.getLogradouro(),
+                    resultado.getBairro(),
+                    resultado.getCidade(),
+                    resultado.getUf());
         }
-    }
 
-    /** Fala o protocolo do ServidorValidador: 2 linhas de boas-vindas, 1 CEP por linha, "sair" encerra. */
-    private String validarNoServidorSocket(String cep) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(host, porta), TIMEOUT_MS);
-            socket.setSoTimeout(TIMEOUT_MS);
+        if (resposta instanceof ComunicadoDeIndisponibilidade indisponibilidade) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, indisponibilidade.getMensagem());
+        }
 
-            BufferedReader entrada = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            PrintWriter saida = new PrintWriter(socket.getOutputStream(), true);
-
-            entrada.readLine(); // "Bem-vindo ao Validador de CEP!"
-            entrada.readLine(); // "Envie um CEP ..."
-
-            saida.println(cep);
-            String resposta = entrada.readLine(); // ">> VÁLIDO - CEP válido: 12345-678"
-
-            saida.println("sair");
-
-            if (resposta == null) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "O validador de CEP não respondeu.");
-            }
-            return resposta;
-
-        } catch (IOException e) {
+        if (resposta instanceof ComunicadoDeDesligamento) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "Validador de CEP indisponível.");
+        }
+
+        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                "O validador de CEP enviou uma resposta inesperada.");
+    }
+
+    private Comunicado consultarNoServidorDeCep(String cep) {
+        Socket conexao = new Socket();
+        Parceiro servidor = null;
+
+        try {
+            conexao.connect(new InetSocketAddress(host, porta), TIMEOUT_MS);
+            conexao.setSoTimeout(TIMEOUT_MS);
+
+            // Mesma ordem do servidor: primeiro o transmissor, depois o receptor
+            ObjectOutputStream transmissor = new ObjectOutputStream(conexao.getOutputStream());
+            ObjectInputStream receptor = new ObjectInputStream(conexao.getInputStream());
+
+            servidor = new Parceiro(conexao, receptor, transmissor);
+
+            servidor.receba(new PedidoDeCep(cep));
+            Comunicado resposta = servidor.envie();
+
+            servidor.receba(new PedidoParaSair());
+
+            return resposta;
+
+        } catch (Exception erro) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Validador de CEP indisponível.");
+
+        } finally {
+            try {
+                if (servidor != null) {
+                    servidor.adeus();
+                } else {
+                    conexao.close();
+                }
+            } catch (Exception falha) {
+                // só tentando fechar a conexão antes de acabar
+            }
         }
     }
 }

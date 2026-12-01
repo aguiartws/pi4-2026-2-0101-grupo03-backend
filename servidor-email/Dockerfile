@@ -1,14 +1,12 @@
 # ---- build ----
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM eclipse-temurin:21-jdk AS build
 WORKDIR /app
-COPY pom.xml .
-RUN mvn -q -DskipTests dependency:go-offline
 COPY src ./src
-RUN mvn -q -DskipTests package
+RUN mkdir out && javac -encoding UTF-8 -d out $(find src -name "*.java")
 
 # ---- runtime ----
 FROM eclipse-temurin:21-jre
 WORKDIR /app
-COPY --from=build /app/target/servidor-email.jar app.jar
-EXPOSE 25
-ENTRYPOINT ["java", "-jar", "app.jar"]
+COPY --from=build /app/out ./out
+EXPOSE 5001
+ENTRYPOINT ["java", "-Dfile.encoding=UTF-8", "-cp", "out", "br.com.finduhouse.email.Servidor"]

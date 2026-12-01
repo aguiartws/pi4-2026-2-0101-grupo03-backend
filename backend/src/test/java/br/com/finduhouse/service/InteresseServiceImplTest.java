@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import org.mockito.Mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -20,7 +21,6 @@ import static org.mockito.Mockito.when;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import br.com.finduhouse.dto.InteresseDtos;
@@ -47,7 +47,7 @@ class InteresseServiceImplTest {
     private InteresseRepository interesseRepository;
 
     @Mock
-    private JavaMailSender mailSender;
+    private EmailService emailService;
 
     @Mock
     private JdbcTemplate jdbcTemplate;
@@ -60,7 +60,7 @@ class InteresseServiceImplTest {
                 estudanteRepository,
                 vagaRepository,
                 interesseRepository,
-                mailSender,
+                emailService,
                 jdbcTemplate
         );
     }
@@ -84,9 +84,7 @@ class InteresseServiceImplTest {
 
         verify(interesseRepository).save(any(Interesse.class));
 
-        verify(mailSender).send(
-                any(org.springframework.mail.SimpleMailMessage.class)
-        );
+        verify(emailService).enviar(any(), eq("maria@email.com"), any(), any());
     }
 
     @Test

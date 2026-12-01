@@ -12,8 +12,6 @@ import java.util.stream.Collectors;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,19 +32,19 @@ public class InteresseServiceImpl implements InteresseService {
     private final EstudanteRepository estudanteRepository;
     private final VagaRepository vagaRepository;
     private final InteresseRepository interesseRepository;
-    private final JavaMailSender mailSender;
+    private final EmailService emailService;
     private final JdbcTemplate jdbcTemplate;
 
     public InteresseServiceImpl(
             EstudanteRepository estudanteRepository,
             VagaRepository vagaRepository,
             InteresseRepository interesseRepository,
-            JavaMailSender mailSender,
+            EmailService emailService,
             JdbcTemplate jdbcTemplate) {
         this.estudanteRepository = estudanteRepository;
         this.vagaRepository = vagaRepository;
         this.interesseRepository = interesseRepository;
-        this.mailSender = mailSender;
+        this.emailService = emailService;
         this.jdbcTemplate = jdbcTemplate;
     }
 
@@ -86,10 +84,7 @@ public class InteresseServiceImpl implements InteresseService {
         try {
             Usuario proprietario = vaga.getResponsavel();
 
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom("nao-responda@finduhouse.com");
-            message.setTo(proprietario.getEmail());
-            message.setSubject("Novo Interesse na sua vaga: " + vaga.getTitulo());
+            String assunto = "Novo Interesse na sua vaga: " + vaga.getTitulo();
 
             String textoEmail = "Olá " + proprietario.getEmail() + ",\n\n"
                     + "O estudante " + estudante.getNome() + " demonstrou interesse na sua vaga '" + vaga.getTitulo() + "'.\n"
@@ -98,8 +93,8 @@ public class InteresseServiceImpl implements InteresseService {
                     + "Telefone: " + estudante.getTelefone() + "\n\n"
                     + "Atenciosamente,\nEquipe FindUHouse";
 
-            message.setText(textoEmail);
-            mailSender.send(message);
+            // remetente null: o servidor de e-mail usa o padrão (SMTP_REMETENTE)
+            emailService.enviar(null, proprietario.getEmail(), assunto, textoEmail);
             System.out.println("E-mail enviado com sucesso para: " + proprietario.getEmail());
 
         } catch (Exception e) {
